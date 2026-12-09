@@ -63,7 +63,8 @@ def reconcile(root, matching=None):
                 raise ValueError(f'Unexpected result outside saved selection: {name}')
             result = json.loads(path.read_text())
             digest = hashlib.sha256((root/source['source']).read_bytes()).hexdigest()
-            if result['source_sha256'] != digest:
+            # A run stopped by a timeout may predate recording the hash.
+            if result.get('source_sha256', digest) != digest:
                 raise ValueError(f'Source differs from matching evidence: {name}')
             variants = result.get('variants', [])
             accepted = [v for v in variants if v.get('emitted') and v.get('abi_ok')]

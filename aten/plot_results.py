@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+import statistics
 from pathlib import Path
 import subprocess
 
@@ -78,12 +79,15 @@ def main(argv=None):
             group = timing_group(runtime)
             assert case['build']['binary_sha256'] == runtime['binary_sha256'], case['kernel']
             minimum = timing['minimum_ms']
+            mean = {}
             for path in ('raised', 'native_aten_cuda'):
                 samples = [s for s in timing['samples'] if s['path'] == path]
                 assert len(samples) == 5 and {s['sample'] for s in samples} == set(range(5))
                 assert all(math.isfinite(s['ms']) and s['ms'] > 0 for s in samples)
                 assert math.isclose(min(s['ms'] for s in samples), minimum[path], rel_tol=1e-10)
-            native, raised = minimum['native_aten_cuda'] * 1000, minimum['raised'] * 1000
+                # The paper reports the mean of the five timed samples.
+                mean[path] = statistics.fmean(s['ms'] for s in samples)
+            native, raised = mean['native_aten_cuda'] * 1000, mean['raised'] * 1000
             groups[group].append((native, raised))
             row.update(status={'paper':'validated_original_inputs_publication',
                                'legacy':'validated_original_inputs_legacy',

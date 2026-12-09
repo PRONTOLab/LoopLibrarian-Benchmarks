@@ -96,7 +96,10 @@ COPY docker/configure.py docker/configure.py
 RUN python3 dependency_sources/prepare_cuda_headers.py \
     && python3 docker/configure.py --jobs "$BUILD_JOBS" \
     && (python3 setup.py sources || { cat third_party/upstream-audit.json; tail -80 third_party/setup.log; exit 1; })
-RUN python3 setup.py specs || { tail -80 third_party/setup.log; exit 1; }
+# Crashes of tools run by the specification import left core dumps in the
+# image; disable them and delete any that remain.
+RUN ulimit -c 0; python3 setup.py specs || { tail -80 third_party/setup.log; exit 1; }; \
+    find /opt/looplibrarian -maxdepth 1 -name 'core.[0-9]*' -delete
 
 # Native x86 CUDA libraries with the ggml and PyTorch comparison implementations.
 ARG GPU_ARCH=80
@@ -112,6 +115,16 @@ RUN python3 docker/configure_gpu.py --gpu-arch ${GPU_ARCH}
 ENV PATH="/usr/local/cuda/bin:${PATH}" \
     NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility
 RUN python3 setup.py ggml || { tail -80 third_party/setup.log; exit 1; }
+
+# Derive library calling rules once per installation. Published files are
+# readable by arbitrary container users; changed dependencies fall back to
+# normal derivation without modifying this installation cache.
+ENV POLYGEIST_ABI_PREPARED_DIR=/opt/looplibrarian/prepared-abi
+ENV REGION_MATCH_PREPARED_DIR=/opt/looplibrarian/prepared-region
+ENV POLYGEIST_LIBRARY_PREPARED_DIR=/opt/looplibrarian/prepared-library
+COPY compilation_cost/inputs.json compilation_cost/inputs.json
+COPY docker/prepare_matching.py docker/prepare_matching.py
+RUN python3 docker/prepare_matching.py --output /opt/looplibrarian
 
 # KernelFaRer, Ginsbach/IDL, and SpEQ all run inside this image.
 COPY --from=comparison-tools /opt/comparisons /opt/comparisons

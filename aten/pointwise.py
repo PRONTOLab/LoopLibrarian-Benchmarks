@@ -129,12 +129,14 @@ def main():
     p.add_argument('--case-options', type=Path, help='Saved generic matching options for the selected cases')
     p.add_argument('--ranks', type=int, nargs='+', default=[1],
                    help='Operand rank limits to test; default: 1')
-    p.add_argument('--numeric-model',choices=['strict','relaxed'],default='strict',
+    p.add_argument('--numeric-model',choices=['strict','relaxed'],default='relaxed',
                    help='EqSat assumptions; GPU output checks use the publication criterion in either mode')
     p.add_argument('--shape-specs', type=Path,
                    help='Optional archived dimensions, applied to separate C copies')
     p.add_argument('--extra-gpu-results',type=Path,nargs='+',default=[],
                    help='Report only: combine disjoint runs with identical source/compiler/specification inputs')
+    p.add_argument('--resume', action='store_true',
+                   help='Match: continue an interrupted campaign, keeping its finished cases')
     args = p.parse_args()
     if args.extra_gpu_results and args.stage != 'report':
         p.error('--extra-gpu-results is only supported with --stage report')
@@ -152,6 +154,11 @@ def main():
     shapes = ['--shape-specs',args.shape_specs.resolve()] if args.shape_specs else []
     options = ['--case-options',args.case_options.resolve()] if args.case_options else []
     env = environment(POLYGEIST_NUMERIC_MODEL=args.numeric_model)
+    if args.scope == 'all':
+        # Table 5: limit each equality-saturation proof to 10 s, as the
+        # compilation-cost experiment does. Without it, one non-terminating
+        # proof (aten_hardsigmoid) ran into the 600 s per-input timeout.
+        env['POLYGEIST_SATURATION_TIMEOUT'] = '10'
     if args.stage in ('match','all'):
         command([sys.executable, ROOT/'scripts/correctness/aten_paper115_campaign.py',
             '--output', out/'matching', '--checklist', checklist, '--cases', *selected,
@@ -159,7 +166,8 @@ def main():
             '--split-pointwise-inputs','--jobs',str(args.jobs),
             '--frontend-support', COMPILER/'generic_solver/lib_v3/support/aten_scalar_frontend.json',
             '--region',
-            '--numeric-model',args.numeric_model,'--include-validated',*shapes,*options],
+            '--numeric-model',args.numeric_model,'--include-validated',*shapes,*options,
+            *(['--resume'] if args.resume else [])],
             out/'match.log', env=env, timeout=21600)
     rows = report(out, selected, args.shape_specs, args.extra_gpu_results, args.scope)
     eligible = [r['kernel'] for r in rows if r['complete_match'] and r['native_baseline_available']]

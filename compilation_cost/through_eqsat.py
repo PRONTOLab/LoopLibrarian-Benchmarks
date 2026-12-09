@@ -68,8 +68,9 @@ def run(request):
         flags.extend(['--only-kernel', name])
     command([sys.executable, scripts/'spec_match.py', work/'linalg.mlir', *flags,
              '--report', work/'match.json', '-o', work/'matched.mlir'])
+    # The report was written by the match just above, in this compilation.
     command([sys.executable, scripts/'spec_match.py', work/'matched.mlir',
-             '--verify-report', work/'match.json', '--backend', 'cuda'])
+             '--verify-report', work/'match.json', '--backend', 'cuda', '--fresh-evidence'])
 
 
 if __name__ == '__main__':

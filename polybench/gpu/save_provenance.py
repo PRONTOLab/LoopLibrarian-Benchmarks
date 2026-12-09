@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from ll_paths import COMPILER, DEPENDENCIES
-from common import OUT, ROOT, sha
+from common import OUT, ROOT, revision, sha
 
 
 def snapshot(files, root, destination, prefix=''):
@@ -19,11 +19,6 @@ def snapshot(files, root, destination, prefix=''):
         shutil.copy2(path, target)
         hashes[prefix + relative.as_posix()] = sha(path)
     return hashes
-
-
-def revision(path):
-    return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'],
-                                   text=True).strip()
 
 
 def verify_build_inputs(output, compiler):
@@ -79,7 +74,7 @@ def main():
         head=revision(ROOT), compiler_commit=revision(COMPILER),
         host_uptime=subprocess.check_output(['uptime'], text=True).strip(), hashes=hashes,
         upstream_polybench_gpu_commit=revision(DEPENDENCIES / 'polybenchGpu'),
-        protocol=dict(warmups=5, samples=5, statistic='minimum', dataset='LARGE', datatype='FP64',
+        protocol=dict(warmups=5, samples=5, statistic='arithmetic mean of the five timed samples (minimum and median retained)', dataset='LARGE', datatype='FP64',
                       rtol=1e-8, atol=1e-8, timing_scope='CUDA-event compute interval',
                       synchronized_host_scope='whole kernel including allocation and transfers',
                       fan='automatic; fixed-fan protocol not satisfied'))

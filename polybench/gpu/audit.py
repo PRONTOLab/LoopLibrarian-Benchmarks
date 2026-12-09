@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
+import statistics
 
 from common import OUT as HERE
 EXPECTED = {
@@ -17,6 +18,12 @@ EXPECTED = {
     'syr2k': {'C': 1440000}, 'syrk': {'C': 1440000},
 }
 ATOL = RTOL = 1e-8
+
+def mean_ms(timing):
+    """Arithmetic mean of the five timed samples, the statistic the paper reports.
+
+    Runs saved before run.py recorded mean_ms are recomputed from their samples."""
+    return timing['mean_ms'] if 'mean_ms' in timing else statistics.fmean(timing['samples_ms'])
 
 def arrays(path, expected, *, enclosing_markers=True):
     text = path.read_text()
@@ -88,8 +95,8 @@ def main():
                     run['measured']==5 and run['dump_count']==1 and run['thermal_ok'] and
                     result['binary_matches_run'] and len(run.get('compute_device_ms',{}).get('samples_ms',[]))==5)
                 result['accepted'] = result['valid_run'] and result['correctness']['passed']
-                current = run['compute_device_ms']['min_ms']
-                target = float(targets[kernel][('raised' if variant == 'raised' else 'native')+'_min_ms'])
+                current = mean_ms(run['compute_device_ms'])
+                target = float(targets[kernel][('raised' if variant == 'raised' else 'native')+'_mean_ms'])
                 result['paper_ms'] = target
                 result['time_change_percent'] = 100*(current/target-1)
                 if variant == 'native':
@@ -139,7 +146,9 @@ def main():
             row['vendor_valid'] = False
             row['vendor_error'] = str(e)
         if all(row['variants'][v].get('accepted') for v in ('raised', baseline)):
-            row['device_speedup'] = row['variants'][baseline]['run']['compute_device_ms']['min_ms']/row['variants']['raised']['run']['compute_device_ms']['min_ms']
+            # The paper compares the mean of the five timed device intervals.
+            row['device_speedup'] = (mean_ms(row['variants'][baseline]['run']['compute_device_ms']) /
+                                     mean_ms(row['variants']['raised']['run']['compute_device_ms']))
             row['paper_speedup'] = float(targets[kernel]['speedup_native_over_raised'])
         rows.append(row)
     (HERE/'audit.json').write_text(json.dumps(rows, indent=2)+'\n')

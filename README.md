@@ -77,6 +77,11 @@ is saved with the experiment and reused by `--stage run`. Correctness checks and
 five timing samples are the same on both platforms. Experiment commands compile
 the benchmark programs using the compiler already in the image.
 
+The image also includes prepared library-call metadata and indexed reference
+equations for matching. Builds reuse them while their compiler, specification
+and dependency inputs are unchanged; modified installations prepare fresh data
+automatically. Each benchmark still runs its own matching and code generation.
+
 Use `--gpu-target jetson --stage build` for the separate
 [Orin execution path](#execution-on-orin). A second machine is unnecessary for
 native x86 GPU experiments.
@@ -305,7 +310,7 @@ setup. They depend on machine load. Run GPU timing experiments one at a time.
 | [IDL](#idl-section-441) | Section 4.4.1 | 10–30 minutes |
 | [KernelFaRer](#kernelfarer-table-9) | Table 9 | 30–90 minutes |
 | [PVA](#pva-table-7) | Table 7 | 15–30 minutes |
-| [Compilation cost](#compilation-cost-table-8) | Table 8 | 6–24 hours, estimated |
+| [Compilation cost](#compilation-cost-table-8) | Table 8 | 4–6 hours, estimated |
 
 ## Testing systems
 The paper's measurements used the following build host and Orin target.
@@ -458,8 +463,11 @@ measured samples where the experiment measures performance.
 
 Use a fresh output directory for each build. The drivers save generated IR,
 commands, source and executable hashes, output comparisons, and raw timing samples.
-A completed command does not mean all cases passed: inspect its summary for failed
-checks, missing matches, and differences from the published results.
+Each command ends with a line such as `polybench_cpu: 17 cases, 0 failed` and exits
+with status 3 if any case failed (a crash, a failed output check, a timeout, or a
+missing result). Differences from the published results are printed as warnings
+and do not fail the command. An interrupted ATen match stage continues with the
+same command plus `--resume`, which keeps finished cases and reruns the rest.
 
 Common stages are `--stage plan` to print a command, `build` to compile, and
 `run --output PATH` to execute an existing build. `summarize` regenerates reports
@@ -475,7 +483,7 @@ python3 reproduce.py polybench_cpu --output results/runs/fig3
 
 Run the 17 FP64 LARGE programs on Orin CPU 0 with one OpenBLAS thread, comparing
 original C with complete LoopLibrarian programs. Each uses five warmups and five
-measurements; report the minimum. Every output must pass `atol=rtol=1e-8`.
+measurements; report the mean. Every output must pass `atol=rtol=1e-8`.
 `results.json` contains checks, samples, and paper speedups; `RESULTS.csv` contains
 the timing table. Select a case with `--cases gemm`. 
 
@@ -486,7 +494,7 @@ python3 reproduce.py polybench_gpu --output results/runs/fig4
 ```
 
 Run 12 FP64 LARGE kernels on the selected NVIDIA GPU. Five warmups precede five measurements; report
-the minimum CUDA-event compute time, excluding allocation and initial/final
+the mean CUDA-event compute time, excluding allocation and initial/final
 transfers. Synchronized end-to-end time is recorded separately. Every output
 must pass `atol=rtol=1e-8` before timing is accepted.
 
@@ -506,10 +514,10 @@ python3 reproduce.py llama --output results/runs/llama
 
 Check 19 operation fixtures and FP32, one-token, one-layer inference against ggml
 CUDA. `coverage.json` separates recognition from executable lowering; the paper
-reports 14/19. `summary.json` records five timing samples and compares all 32,000
+reports 15/19. `summary.json` records five timing samples and compares all 32,000
 logits with `atol=0.001, rtol=0.0001`. The reported LoopLibrarian runtime is
-12.826 ms. Each run includes the native CPU program, LoopLibrarian, and the
-hand-optimized ggml CUDA baseline. The summary reports their minimum and median
+11.48 ms. Each run includes the native CPU program, LoopLibrarian, and the
+hand-optimized ggml CUDA baseline. The summary reports their mean, minimum and median
 times. LoopLibrarian records both the GPU interval used for the paper comparison
 and synchronized wall time; ggml reports synchronized wall time.
 The driver measures resident GPU execution with CUDA graph replay
@@ -524,7 +532,11 @@ branchless masking.
 [table5.py](aten/table5.py) runs matching across all 598 extracted/transliterated
 ATen C inputs listed in [all_cases.csv](aten/all_cases.csv), using the tensor
 sizes in those source files. It reports complete matches across the full set
-and the subset of 52 inputs whose native implementations call external libraries:
+and the subset of 52 inputs whose native implementations call external libraries.
+Matching uses the relaxed numerical model, as in the paper, and limits each
+equality-saturation proof to 10 seconds, as in the compilation-cost experiment;
+the paper reports 351/598 complete matches (28/52 native-library inputs,
+323/546 others):
 
 ```
 bash docker/run.sh aten_table5 --output results/runs/aten-table5
@@ -562,7 +574,7 @@ For a native installation, use
 `python3 aten/figure5.py --output results/runs/aten-figure5` instead.
 This matches, builds, checks outputs, collects five alternating synchronized
 LoopLibrarian/native ATen CUDA timing pairs after five warmups, and plots the
-validated results. Timings use the minimum of five samples per implementation.
+validated results. Timings use the mean of five samples per implementation.
 Allow an estimated 1–4 hours; use `--cases aten_mm` for one case (about 2–10
 minutes). `--jobs` controls compilation parallelism; GPU timings run serially.
 
@@ -603,6 +615,8 @@ contains the paper's per-input counts and their source revision. The current
 compiler covers the 128 previously matched contraction bodies and emits 135
 cuTensorNet contractions. It additionally recognizes two contractions in value
 integration, two in mass application, and three in 3D div-div.
+The PCG application's two AXPBY updates now lower to `cublasDaxpy` and
+`cublasDgeam`; the paper lists `cublasDscal` and `cublasDaxpy`.
 
 Optional execution checks require the cuTensorNet SDK. Set `cutensornet_root`
 in `config.json` or `POLYGEIST_CUTENSORNET_ROOT` to its installation directory.
@@ -627,6 +641,13 @@ bash docker/run.sh eqsat --output results/runs/eqsat
 Compile all 30 PolyBench programs with equality saturation enabled and disabled,
 then compare recognition with SpEQ on the x86 host. We were able to raise
 19 programs with equality saturation and 11 without, out of the same 30.
+With equality saturation, the 19 are 2mm, 3mm, atax, bicg, cholesky, correlation,
+covariance, doitgen, fdtd-2d, gemm, gemver, gesummv, ludcmp, mvt, symm, syr2k,
+syrk, trisolv and trmm; without it, 2mm, 3mm, atax, bicg, correlation, covariance,
+doitgen, gemver, gesummv, mvt and trmm. These counts come from this experiment
+only. The `matcher_status` column of `inputs/polybench_manifest.csv` instead
+records the end-to-end compiler pipeline, so its matched set differs (it lists
+deriche and gramschmidt instead of fdtd-2d and ludcmp).
 
 `summary.json` reports recognition and executable lowering separately, including
 per-program failures. 
@@ -670,11 +691,11 @@ bash docker/run.sh kernelfarer --output results/runs/table9
 
 Compare native compilation, KernelFaRer, and LoopLibrarian for complete FP32 LARGE
 GEMM, SYR2K, 2mm, and 3mm programs on x86.
-Each implementation has five warmups and five measurements; report the minimum.
+Each implementation has five warmups and five measurements; report the mean.
 `summary.csv` contains comparisons; `timing.json` retains samples.
 
-In that program order, the paper reports LoopLibrarian speedups of 8.6/366/115/93
-and KernelFaRer speedups of 8.6/346/113/112. 
+In that program order, the paper reports LoopLibrarian speedups of 9.0/375/120/112
+and KernelFaRer speedups of 8.9/307/110/105. 
 
 ### PVA (Table 7)
 
@@ -696,41 +717,112 @@ python3 target.py pack --build pva=results/runs/pva --output results/pva-bundle
 
 ### Compilation cost (Table 8)
 
-```
-python3 reproduce.py compilation_cost --output results/runs/compilation-cost
-```
-
+Table 8 reports the end-to-end compilation time from C source to a linked
+AArch64 executable, cross-compiled on an x86 host.
 [inputs.json](compilation_cost/inputs.json) lists 199 inputs: 30 PolyBench,
 23 Llama (19 operation fixtures, extended forward, and three llama2.c functions),
-115 ATen, and 31 MFEM. By default, measure compilation from C through raising and
-verified equality-saturation matching, sequentially three times per input with
-all rewrites enabled (`--repetitions 3 --modes full`): 597 compilations. Each run
-stops before ABI lowering, LLVM code generation, runtime-object compilation, and
-linking. The estimated 6–24 hours extrapolates the 32–138 seconds through matching
-recorded in a four-input pilot; duration depends on the inputs and machine load.
-A small check is:
+115 ATen, and 31 MFEM. Each build runs `polygeist_build.sh --target=jetson` on one
+input with a minimal link harness: frontend, raising, verified equality-saturation
+matching (all rewrites, 10 s proof deadline), ABI lowering, LLVM code generation,
+object and runtime compilation, and linking. A build counts only if it exits
+successfully and produces an AArch64 executable. MFEM uses the settings of the
+MFEM experiment; PolyBench, Llama, and MFEM link the cuTensorNet runtime.
+
+The protocol has three steps:
+
+1. **One-time preparation.** [docker/prepare_matching.py](docker/prepare_matching.py)
+   prepares what every build reuses: ABI tables for the unset, strict, and relaxed
+   numeric models, region catalogs, the Linalg library with its view
+   normalizations, and runtime objects with and without cuTensorNet. Its time is
+   reported separately and excluded from the build times (paper: 564 s).
+2. **Builds.** Each input is built three times, one build at a time. Per-user
+   caches start empty for every build and ccache is disabled, so no application
+   result is reused.
+3. **Summary.** For each suite, the table reports how many inputs built, and the
+   mean, median, minimum, and maximum of the per-input median build times over
+   the inputs whose three builds all succeeded. Inputs that did not build are
+   listed with their cause.
+
+The image does not contain the AArch64 cross-compilation SDKs: the CUDA 12.6
+SBSA target, AArch64 cuDNN 9, and AArch64 cuTensorNet with cuTENSOR (for example,
+the `cutensornet-cu12` and `cutensor-cu12` aarch64 wheels). Give their host paths
+to [compilation_cost/docker_run.sh](compilation_cost/docker_run.sh), which mounts
+them where the builds look for them:
 
 ```
-python3 reproduce.py compilation_cost --cases aten/aten_avg_pool2d --repetitions 1 --output results/runs/compilation-check
+export LL_DOCKER_SBSA_CUDA_TARGET=/usr/local/cuda-12.6/targets/sbsa-linux
+export LL_DOCKER_CUDNN_INCLUDE=/usr/include/aarch64-linux-gnu   # contains cudnn.h
+export LL_DOCKER_CUDNN_LIB=/usr/lib/aarch64-linux-gnu           # contains libcudnn.so
+export LL_DOCKER_CUTENSORNET_ROOT=/path/to/cuquantum            # include/cutensornet.h, lib/
+bash compilation_cost/docker_run.sh --output results/runs/compilation-cost
 ```
 
-`compilation-table.csv` reports median compilation times by suite; `measurement-tables.csv`
-contains stage times, proof measurements, and peak memory. `summary.json` retains
-raw repetitions and failures.
+Without the Docker helper, set `jetson_cuda_target`, `jetson_cudnn_include`,
+`jetson_cudnn_lib`, and `jetson_cutensornet_root` in `config.json` (or
+`LL_JETSON_CUDA_TARGET` and the other matching `LL_JETSON_*` variables), then run
+`python3 reproduce.py compilation_cost --output results/runs/compilation-cost`.
+The configured `nvcc` must find the SBSA target under its own `targets/sbsa-linux`.
+The driver checks the SDKs before preparing and stops with a message naming each
+missing setting.
 
-The default uses three repetitions, as in the paper. Frontend translation,
-raising, and matching are repeated; parsed reference catalogs are cached per
-configuration. Peak RSS is the maximum for one process, not concurrent workers' sum.
-
-To resume, use the suite driver directly with unchanged inputs and compiler:
+The authors' run took about 10 minutes of preparation and 4.0 hours for the
+597 builds on the 24-core host under moderate load. Expect 4–6 hours. A small check
+takes about 10 minutes of preparation and one minute of builds:
 
 ```
-python3 compilation_cost/reproduce.py --resume --output results/runs/compilation-cost
+bash compilation_cost/docker_run.sh --cases polybench/gemm aten/aten_conv2d --repetitions 1 --output results/runs/compilation-check
 ```
 
-Use `python3 reproduce.py compilation_cost --stage summarize --output results/runs/compilation-cost`
-to report available data without more compilations. Summaries retain the recorded
-measurement boundary; older complete-build timings remain labeled separately.
+The paper's results, in seconds over per-input medians:
+
+| Benchmark | Built | Mean | Median | Min | Max |
+|---|---|---|---|---|---|
+| PolyBench | 30/30 | 27.501 | 19.607 | 7.994 | 139.997 |
+| Llama | 23/23 | 25.582 | 17.073 | 11.036 | 170.666 |
+| ATen | 115/115 | 17.111 | 16.251 | 12.609 | 35.550 |
+| MFEM | 30/31 | 43.536 | 32.555 | 9.840 | 110.884 |
+
+The MFEM `mtop` iso-elasticity application does not build: a call that passes a
+pointer to an array element is not yet lowered to the C ABI. Absolute times
+depend on the host and its load. On the authors' host, a repeated check of eight
+inputs (two builds each) under a higher load gave per-input medians 3–22% above
+the paper's run (median 6%).
+
+`compilation-table.csv` has one row per suite and lists inputs that did not build.
+`summary.json` adds the preparation parts, per-input builds and stage split
+(matching, verification, ABI lowering, objects and runtime, rest), failures by
+cause, prepared-cache misses, and the paper's values. `builds.csv` has one row per
+build. Each build directory keeps `result.json`, `build.log`, and the compiler's
+work files.
+
+To resume an interrupted run with unchanged inputs, compiler, and SDKs, rerun
+`compilation_cost/docker_run.sh` (or `python3 compilation_cost/reproduce.py`)
+with the same options and output plus `--resume`. Finished builds and a finished
+preparation are kept; an interrupted build is redone. `--prepared DIR` reuses
+another output's finished `prepare` directory, whose time is then reported by
+that output. `--stage summarize --output DIR` reports the recorded builds
+without compiling.
+
+#### Matching-only variant
+
+`--boundary matching` measures only from C through raising and verified
+equality-saturation matching. It stops before ABI lowering, code generation,
+runtime-object compilation, and linking, and needs no cross-compilation SDKs:
+
+```
+python3 reproduce.py compilation_cost --boundary matching --output results/runs/compilation-matching
+```
+
+It builds each input three times with all rewrites (`--modes full`; add
+`--modes full none` for the rewrite ablation). Parsed reference catalogs are
+cached per configuration (`--spec-cache` to keep them across runs).
+`compilation-table.csv` reports median times by suite, and `measurement-tables.csv`
+reports stage times, proof measurements, and peak memory. Peak RSS is the maximum
+for one process, not the sum over concurrent workers. The 6–24 hour estimate
+extrapolates a four-input pilot. Resume with
+`python3 compilation_cost/reproduce.py --boundary matching --resume --output DIR`.
+Summaries keep the recorded measurement boundary, so results from the two
+boundaries are never combined.
 
 ## Extending the experiments
 

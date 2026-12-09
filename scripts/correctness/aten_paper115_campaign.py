@@ -6,6 +6,7 @@ recognition is recorded only as a hint for investigating a missing proof.
 Each case runs in an isolated process and retains its C/MLIR/proof/ABI evidence.
 """
 from ll_paths import COMPILER, source_path
+from common import revision
 import argparse
 import concurrent.futures
 import csv
@@ -15,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -119,6 +121,41 @@ def worker(request):
     save(dest / 'result.json', result)
 
 
+# Statuses a finished worker (or its timeout/error handler) records.
+FINAL = ('recognized', 'no_proven_match', 'frontend_or_raising_failure', 'error', 'timeout')
+# Provenance arguments that do not change the per-case results.
+RESUME_IGNORED = ('jobs', 'resume')
+
+
+def interrupted(result):
+    """An error recorded because the worker was killed by a signal, e.g. Ctrl-C."""
+    return result.get('status') == 'error' and (result.get('returncode', 0) < 0 or
+        re.search(r'died with <Signals\.SIG', result.get('error') or '') is not None)
+
+
+def finished(dest, row, shapes):
+    """The case has a final result for the current source and dimensions."""
+    try:
+        result = json.loads((dest / 'result.json').read_text())
+    except (OSError, ValueError):
+        return False
+    if result.get('status') not in FINAL or interrupted(result):
+        return False
+    if shapes is None:
+        expected = sha(ROOT / row['source'])
+    else:
+        try:
+            request = json.loads((dest / 'request.json').read_text())
+        except (OSError, ValueError):
+            return False
+        copy = dest / (row['kernel'] + '.c')
+        if (request.get('original_source_sha256') != sha(ROOT / row['source']) or
+                request.get('shape_record') != shapes[row['kernel']] or not copy.is_file()):
+            return False
+        expected = sha(copy)
+    return result.get('source_sha256') == expected
+
+
 def summarize(output):
     rows = [json.loads(p.read_text()) for p in sorted(output.glob('aten_*/result.json'))]
     save(output / 'results.json', rows)
@@ -164,7 +201,7 @@ def main():
                    help='Application representation supplied to the same specification matchers')
     p.add_argument('--split-reduction-inputs',action='store_true')
     p.add_argument('--split-pointwise-inputs',action='store_true')
-    p.add_argument('--numeric-model', choices=['strict', 'relaxed'], default='strict')
+    p.add_argument('--numeric-model', choices=['strict', 'relaxed'], default='relaxed')
     p.add_argument('--timeout', type=int, default=600)
     p.add_argument('--cases', nargs='+')
     p.add_argument('--case-options', type=Path,
@@ -174,6 +211,9 @@ def main():
     p.add_argument('--include-validated', action='store_true', help='Also allow earlier validated cases from the checklist')
     p.add_argument('--shape-specs', type=Path, help='Pinned benchmark dimensions for fresh source copies')
     p.add_argument('--summarize', action='store_true')
+    p.add_argument('--resume', action='store_true',
+                   help='Continue an interrupted campaign with identical arguments and inputs: keep '
+                        'cases with a final result.json for the current source, redo the others')
     args = p.parse_args()
     if args.worker:
         worker(args.worker); return
@@ -182,8 +222,9 @@ def main():
     args.output = args.output.resolve(); args.output.mkdir(parents=True, exist_ok=True)
     if args.summarize:
         print(json.dumps(summarize(args.output))); return
-    if (args.output / 'provenance.json').exists():
-        p.error('use a fresh output directory to preserve previous evidence')
+    if (args.output / 'provenance.json').exists() and not args.resume:
+        p.error('use a fresh output directory to preserve previous evidence, '
+                'or --resume to continue an interrupted campaign')
     old = {r['kernel']: r for r in csv.DictReader((ROOT / 'aten/metadata/cuda_library_audit.csv').open())}
     rows = [r for r in csv.DictReader(args.checklist.open())
             if args.include_validated or r['status'] == 'not_in_current_validated_aggregate']
@@ -214,10 +255,39 @@ def main():
         inputs.append(args.case_options)
         if any(r['kernel'] not in case_options for r in rows):
             p.error('Case options lack a selected kernel')
-    save(args.output / 'provenance.json', dict(arguments=vars(args),
-        git=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+    record = dict(arguments=vars(args),
+        git=revision(ROOT),
         uptime=subprocess.check_output(['uptime'], text=True).strip(),
-        hashes={str(x): sha(x) for x in inputs}, selected=[r['kernel'] for r in rows]))
+        hashes={str(x): sha(x) for x in inputs}, selected=[r['kernel'] for r in rows])
+    saved_path = args.output / 'provenance.json'
+    kept = []
+    if args.resume and saved_path.exists():
+        saved = json.loads(saved_path.read_text())
+        def comparable(arguments):
+            arguments = json.loads(json.dumps(arguments, default=str))
+            return {k: v for k, v in arguments.items() if k not in RESUME_IGNORED}
+        if comparable(saved['arguments']) != comparable(vars(args)):
+            p.error('Saved campaign arguments differ from this command; use a fresh output')
+        if saved['selected'] != record['selected']:
+            p.error('Saved case selection differs from this command; use a fresh output')
+        changed = sorted(k for k in set(saved['hashes']) | set(record['hashes'])
+                         if saved['hashes'].get(k) != record['hashes'].get(k))
+        if changed:
+            p.error('Compiler, specification or option inputs changed since the saved campaign: '
+                    + ', '.join(changed) + '; use a fresh output')
+        kept = [r for r in rows if finished(args.output / r['kernel'], r, shapes)]
+        names = {r['kernel'] for r in kept}
+        rows = [r for r in rows if r['kernel'] not in names]
+        for row in rows:
+            # A partial case folder is from the interrupted run; start it again.
+            if (args.output / row['kernel']).exists():
+                shutil.rmtree(args.output / row['kernel'])
+        saved.setdefault('resumed', []).append(dict(git=record['git'], uptime=record['uptime'],
+            jobs=args.jobs, kept=sorted(names), redone=[r['kernel'] for r in rows]))
+        save(saved_path, saved)
+        print('Resuming: keeping', len(kept), 'finished cases, running', len(rows), flush=True)
+    else:
+        save(saved_path, record)
     def one(row):
         dest = args.output / row['kernel']; dest.mkdir()
         if shapes is not None:
@@ -244,10 +314,19 @@ def main():
                 path = dest / 'result.json'
                 result = json.loads(path.read_text()) if path.exists() else dict(kernel=row['kernel'],
                     family=row['paper_family'], variants=[], correctness='not_run', performance='not_run')
+                # Later reports check the source against this hash.
+                result.setdefault('source', row['source'])
+                result.setdefault('source_sha256', sha(ROOT / row['source']))
                 result.update(status='timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'error', error=str(exc))
+                if isinstance(exc, subprocess.CalledProcessError):
+                    # A negative code is a signal: an interruption that --resume redoes.
+                    result['returncode'] = exc.returncode
                 save(path, result)
         result = json.loads((dest / 'result.json').read_text())
         return row['kernel'], result['status']
+    for row in kept:
+        print(row['kernel'], json.loads((args.output / row['kernel'] / 'result.json').read_text())['status'],
+              '(kept)', flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for future in concurrent.futures.as_completed([pool.submit(one, row) for row in rows]):
             print(*future.result(), flush=True)

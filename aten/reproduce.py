@@ -88,19 +88,21 @@ def main(argv=None):
     p.add_argument('--cases', nargs='+', help='Explicit subset of the selected cohort')
     p.add_argument('--output', type=Path, default=OUT)
     p.add_argument('--jobs', type=int, default=3)
-    p.add_argument('--numeric-model', choices=['strict','relaxed'],
-                   help='Full-suite EqSat model; paper mode retains recorded per-case models')
     p.add_argument('--timing-correctness', choices=['publication'],default='publication',
                    help=argparse.SUPPRESS)
     p.add_argument('--paper-figure', type=Path, help='Optional original PDF for the paper plot comparison')
+    p.add_argument('--resume', action='store_true',
+                   help='Continue an interrupted match stage in the same output with the same '
+                        'selection and options; finished cases are kept, unfinished ones redone')
     args = p.parse_args(argv)
     args.stage = 'report' if args.stage == 'summarize' else args.stage
-    if args.cohort == 'paper' and args.numeric_model is not None:
-        p.error('Paper mode uses the numerical models in aten/matching_options.json')
     out = args.output.resolve()
     previous_path = out/'selection.json'
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else {}
-    args.numeric_model = args.numeric_model or previous.get('numeric_model', 'strict')
+    # Table 5 uses the relaxed numerical model, as in the paper; paper mode keeps
+    # the per-case models in aten/matching_options.json. Saved outputs keep
+    # the model they were matched with.
+    args.numeric_model = previous.get('numeric_model', 'relaxed')
     # Read-only reports preserve historical evidence. New builds and executions
     # use the publication checker and cannot resume an old numerical policy.
     if previous and args.stage in ('report','plot'):
@@ -111,8 +113,11 @@ def main(argv=None):
         p.error('Paper plotting requires --cohort paper')
     campaign = out/'matching'
     fresh = args.stage in ('match', 'all')
-    if fresh and any(p.exists() for p in (campaign, out/'selection.json', out/'gpu')):
-        p.error('Use a fresh output for match/all; build/run/report/plot resume saved results')
+    if args.resume and not fresh:
+        p.error('--resume applies to --stage match or all; other stages reuse saved results')
+    if fresh and not args.resume and any(p.exists() for p in (campaign, out/'selection.json', out/'gpu')):
+        p.error('Use a fresh output for match/all, or --resume to continue an interrupted match; '
+                'build/run/report/plot resume saved results')
     if args.stage in ('run','report','plot') and not (campaign/'provenance.json').exists():
         p.error('No saved matching campaign; run --stage match or build first')
     try:
@@ -125,7 +130,12 @@ def main(argv=None):
     if args.cohort == 'all':
         options = out/'matching-options.json'
         if match_needed:
-            save(options, all_matching_options(names, args.numeric_model))
+            wanted = all_matching_options(names, args.numeric_model)
+            if args.resume and options.exists():
+                if json.loads(options.read_text()) != json.loads(json.dumps(wanted)):
+                    p.error('Saved matching-options.json differs from this command; use a fresh output')
+            else:
+                save(options, wanted)
         base = [PYTHON, ROOT/'aten/pointwise.py', '--scope', 'all', '--output', out,
                 '--checklist', checklist, *selection, '--jobs', str(args.jobs),
                 '--numeric-model', args.numeric_model]
@@ -138,6 +148,8 @@ def main(argv=None):
             stages.append('report')
         for stage in stages:
             extra = ['--case-options', options] if stage == 'match' else []
+            if stage == 'match' and args.resume:
+                extra.append('--resume')
             command([*base, '--stage', stage, *extra], out/('driver-'+stage+'.log'), timeout=21600)
         summary_path = out/'summary.json'
         if summary_path.exists():
@@ -152,7 +164,8 @@ def main(argv=None):
         command([PYTHON, ROOT/'scripts/correctness/aten_paper115_campaign.py',
             '--output', campaign, '--checklist', checklist, *selection, '--include-validated',
             '--shape-specs', ROOT/'aten/paper_shapes.json',
-            '--case-options', ROOT/'aten/matching_options.json', '--jobs', str(args.jobs)],
+            '--case-options', ROOT/'aten/matching_options.json', '--jobs', str(args.jobs),
+            *(['--resume'] if args.resume else [])],
             out/'match.log', timeout=21600)
     if args.stage in ('build','all'):
         command([*runtime,'--stage','build','--jobs',str(args.jobs)], out/'build.log', timeout=21600)
