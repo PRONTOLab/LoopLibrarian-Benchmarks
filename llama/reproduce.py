@@ -14,6 +14,10 @@ import local_execution
 
 INPUT=ROOT/'llama/inputs'
 BINARIES=['llama_native','llama_resident','llama_ggml']
+# Paper Section 4.2.2: 15 of 19 operations matched; Table "Llama inference
+# runtime" reports the arithmetic mean of five timed iterations.
+PAPER_RECOGNIZED=15
+PAPER_MEAN_MS={'llama_native':274.45,'llama_ggml':9.62,'llama_resident':11.48}
 
 def build():
     rows=[dict(r, source=str(INPUT/'llama_forward_ops.c'), flags=[])
@@ -82,25 +86,33 @@ def summarize():
         if (r['returncode'] or len(r['samples_ms'])!=5 or
             not all(math.isfinite(v) and v>0 for v in r['samples_ms'])):
             raise RuntimeError('Invalid saved run')
-        r.update(minimum_ms=min(r['samples_ms']), median_ms=statistics.median(r['samples_ms']))
+        # The paper reports the mean; minimum and median are kept for reference.
+        r.update(mean_ms=statistics.fmean(r['samples_ms']), minimum_ms=min(r['samples_ms']),
+                 median_ms=statistics.median(r['samples_ms']), paper_mean_ms=PAPER_MEAN_MS[r['name']])
         if 'wall_samples_ms' in r:
             wall=r['wall_samples_ms']
             if len(wall)!=5 or not all(math.isfinite(v) and v>0 for v in wall):
                 raise RuntimeError('Invalid saved wall-time samples')
-            r.update(wall_minimum_ms=min(wall), wall_median_ms=statistics.median(wall))
+            r.update(wall_mean_ms=statistics.fmean(wall), wall_minimum_ms=min(wall),
+                     wall_median_ms=statistics.median(wall))
     recognized=sum(r['recognized'] for r in covered)
     passed=checks['llama_resident_vs_llama_ggml']['strict_failures']==0
     result=dict(operations=len(covered),recognized=recognized,abi_lowered=sum(r['abi_ok'] for r in covered),
-                coverage_matches_paper=recognized==14 and len(covered)==19, expert_comparison_passed=passed,
-                coverage_count_meets_paper=recognized>=14 and len(covered)==19,
-                comparisons=checks,timings=rows,paper_looplibrarian_ms=12.826,
-                protocol='FP32, one token/layer; five warmups and five samples, minimum device interval for LL; native CPU strict comparison disclosed separately.')
+                coverage_matches_paper=recognized==PAPER_RECOGNIZED and len(covered)==19, expert_comparison_passed=passed,
+                coverage_count_meets_paper=recognized>=PAPER_RECOGNIZED and len(covered)==19,
+                paper_recognized=PAPER_RECOGNIZED,comparisons=checks,timings=rows,
+                paper_looplibrarian_ms=PAPER_MEAN_MS['llama_resident'],
+                protocol='FP32, one token/layer; five warmups and five samples, arithmetic mean of the five samples '
+                         '(device interval for LL, wall time for native CPU and ggml); minimum and median retained; '
+                         'native CPU strict comparison disclosed separately.')
     save(OUT/'summary.json',result)
     print('Llama',recognized,'/',len(covered),'expert comparison',passed)
     for r in rows:
-        print(f"{r['name']}: minimum {r['minimum_ms']:.3f} ms, median {r['median_ms']:.3f} ms")
-        if 'wall_minimum_ms' in r:
-            print(f"  wall time: minimum {r['wall_minimum_ms']:.3f} ms, median {r['wall_median_ms']:.3f} ms")
+        print(f"{r['name']}: mean {r['mean_ms']:.3f} ms (paper {r['paper_mean_ms']:.2f} ms), "
+              f"minimum {r['minimum_ms']:.3f} ms, median {r['median_ms']:.3f} ms")
+        if 'wall_mean_ms' in r:
+            print(f"  wall time: mean {r['wall_mean_ms']:.3f} ms, minimum {r['wall_minimum_ms']:.3f} ms, "
+                  f"median {r['wall_median_ms']:.3f} ms")
     if not passed or not result['coverage_count_meets_paper']:raise RuntimeError('Llama result differs; see summary.json')
 
 if __name__=='__main__':

@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import statistics
 import subprocess
 from common import ROOT, OUT, ARTIFACT, PYTHON, command, environment, polybench, required, save, setting, sha
 
 NAMES = ['gemm', 'syr2k', '2mm', '3mm']
-PAPER_LL = [8.6, 366, 115, 93]
-PAPER_KF = [8.6, 346, 113, 112]
+# Paper Table 9 (FP32 LARGE, x86): speedup over native from mean runtimes.
+PAPER_LL = [9.0, 375, 120, 112]
+PAPER_KF = [8.9, 307, 110, 105]
 UTIL = ROOT / 'polybench/sources/utilities'
 
 def plugin():
@@ -86,7 +88,10 @@ def run(names):
                         '--rtol','5e-4','--atol','1.1e-2'],d/(variant+'.compare.log'),check=False)
             valid=rc==cc==0 and len(samples)==10 and all(v>0 for v in samples)
             rows.append(dict(kernel=name,variant=variant,valid=valid,run_rc=rc,compare_rc=cc,
-                             warmups_ms=samples[:5],samples_ms=samples[5:],minimum_ms=min(samples[5:]) if valid else None))
+                             warmups_ms=samples[:5],samples_ms=samples[5:],
+                             mean_ms=statistics.fmean(samples[5:]) if valid else None,
+                             minimum_ms=min(samples[5:]) if valid else None,
+                             median_ms=statistics.median(samples[5:]) if valid else None))
             save(OUT/'timing.json',rows)
             if not valid:raise RuntimeError(f'{name}/{variant} failed; timings excluded')
     (OUT/'load-after.txt').write_text(subprocess.check_output(['uptime'],text=True))
@@ -96,10 +101,16 @@ def summarize():
     rows=json.loads((OUT/'timing.json').read_text()); out=[]
     assert all(r['valid'] for r in rows)
     for name in sorted({r['kernel'] for r in rows},key=NAMES.index):
-        by={r['variant']:r['minimum_ms'] for r in rows if r['kernel']==name}
+        # The paper reports the arithmetic mean of the five timed samples;
+        # minimum and median are kept for reference. All three are computed
+        # from the saved samples, so older timing.json files still summarize.
+        mine=[r for r in rows if r['kernel']==name]
+        by={r['variant']:statistics.fmean(r['samples_ms']) for r in mine}
         assert set(by)=={'native','kernelfarer','looplibrarian'}
         i=NAMES.index(name)
-        out.append(dict(kernel=name,**{k+'_ms':v for k,v in by.items()},
+        out.append(dict(kernel=name,**{k+'_mean_ms':v for k,v in by.items()},
+                        **{r['variant']+'_min_ms':min(r['samples_ms']) for r in mine},
+                        **{r['variant']+'_median_ms':statistics.median(r['samples_ms']) for r in mine},
                         ll_speedup=by['native']/by['looplibrarian'],kf_speedup=by['native']/by['kernelfarer'],
                         paper_ll=PAPER_LL[i],paper_kf=PAPER_KF[i]))
     save(OUT/'summary.json',out)

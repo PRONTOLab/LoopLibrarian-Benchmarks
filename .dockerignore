@@ -30,3 +30,6 @@
 **/*.pyc
 **/.git/**
 **/.git
+!REVISION
+# Never copy core dumps from the build host.
+**/core.[0-9]*

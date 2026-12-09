@@ -27,6 +27,7 @@ class ATenExperiments(unittest.TestCase):
                         POLYGEIST_DEPENDENCY_ROOT=str(ROOT/'third_party'),
                         **{key: str(value) for key, value in extra.items()})), \
                     patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                    patch.object(runner.outcome, 'summarize', return_value=0), \
                     patch.object(gpu_target, 'require_execution') as execution, \
                     patch.object(gpu_target, 'validate_toolkit') as toolkit:
                 rc = runner.main([experiment, '--output', str(out), *options])

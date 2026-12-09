@@ -7,7 +7,7 @@ from common import ROOT, OUT, INPUTS, save
 from coverage import campaign
 import speq
 
-PUBLISHED_COUNTS = dict(inputs=30, full=17, none=8, speq_linearized_gemm=1)
+PUBLISHED_COUNTS = dict(inputs=30, full=19, none=11, speq_linearized_gemm=1)
 
 def submitted_counts_match(totals):
     # Both LoopLibrarian counts cover the same complete 30-program inventory.

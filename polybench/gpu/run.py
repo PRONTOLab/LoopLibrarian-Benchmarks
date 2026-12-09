@@ -16,8 +16,10 @@ import local_execution as executor
 
 def stats(xs):
     q = statistics.quantiles(xs, n=4, method='inclusive')
-    return dict(samples_ms=xs, min_ms=min(xs), median_ms=statistics.median(xs),
-                max_ms=max(xs), iqr_ms=q[2]-q[0])
+    # The paper reports the arithmetic mean of the five timed iterations;
+    # minimum and median are retained for reference.
+    return dict(samples_ms=xs, mean_ms=statistics.fmean(xs), min_ms=min(xs),
+                median_ms=statistics.median(xs), max_ms=max(xs), iqr_ms=q[2]-q[0])
 
 def main():
     p = argparse.ArgumentParser()
@@ -101,7 +103,7 @@ def main():
     row['thermal_ok']=tr==0 and bool(temperatures) and row['max_temperature_c']<85
     (d/(args.variant+'-run.json')).write_text(json.dumps(row,indent=2)+'\n')
     print(args.kernel,args.variant,'rc',rc,'samples',row['measured'],'dumps',row['dump_count'],
-          'device_ms',row.get('compute_device_ms',{}).get('min_ms'),flush=True)
+          'mean_device_ms',row.get('compute_device_ms',{}).get('mean_ms'),flush=True)
     raise SystemExit(rc)
 
 if __name__=='__main__':main()

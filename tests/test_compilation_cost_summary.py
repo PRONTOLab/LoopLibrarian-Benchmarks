@@ -33,7 +33,7 @@ class CompilationSummary(unittest.TestCase):
                         patch.object(driver,'provenance'), patch.object(driver,'measure') as measure, \
                         patch.dict('sys.modules',spec_provenance=validator), \
                         patch.object(driver.sys,'path',driver.sys.path.copy()), \
-                        patch('sys.argv',['reproduce.py','--output',str(output),
+                        patch('sys.argv',['reproduce.py','--boundary','matching','--output',str(output),
                               '--cases','aten/aten_avg_pool2d',*options]), \
                         contextlib.redirect_stdout(io.StringIO()):
                     driver.main()
@@ -179,6 +179,106 @@ class CompilationSummary(unittest.TestCase):
             self.assertEqual(failed['status'],'incomplete')
             self.assertIsNone(failed['first_three_median_seconds'])
             self.assertEqual(len(failed['failures']),1)
+
+
+
+class FullBuild(unittest.TestCase):
+    """Table 8 boundary: C source to a linked AArch64 executable."""
+
+    def setUp(self):
+        import full_build
+        self.full_build=full_build
+
+    def test_default_boundary_prepares_once_then_builds_repetition_major(self):
+        names=['mfem/mass_apply_2d_stage_sliced','polybench/gemm']   # manifest order
+        order=[]
+        with tempfile.TemporaryDirectory() as directory:
+            output=Path(directory)/'out'
+            sdk=dict(nvcc='nvcc',cuda_target='cuda',cudnn_include='i',cudnn_lib='l',
+                     cutensornet_root='/sdk/cuquantum',aarch64_cc='cc',gpu_arch='sm_87')
+            def prepare(args,env):
+                order.append('prepare');return output/'prepare'
+            def build(case,repetition,args):
+                order.append((case['suite']+'/'+case['kernel'],repetition))
+                dest=output/case['suite']/case['kernel']/('build-'+str(repetition));dest.mkdir(parents=True)
+                row=dict(suite=case['suite'],kernel=case['kernel'],repetition=repetition,status='ok',
+                         returncode=0,wall_seconds=10.0*repetition,load_after=[1,1,1],
+                         measurement_boundary=self.full_build.BOUNDARY,stages={},python_calls={})
+                (dest/'result.json').write_text(json.dumps(row));return row
+            validator=SimpleNamespace(validate=lambda _: ({},None))
+            fb=self.full_build
+            with patch.object(fb,'sdk_settings',return_value=sdk), \
+                    patch.object(fb,'base_environment',return_value={}), \
+                    patch.object(fb,'compiler_inputs',return_value=[]), \
+                    patch.object(fb,'provenance'), patch.object(fb,'prepare',side_effect=prepare), \
+                    patch.object(fb,'build',side_effect=build), \
+                    patch.dict('sys.modules',spec_provenance=validator), \
+                    patch.object(driver.sys,'path',driver.sys.path.copy()), \
+                    patch('sys.argv',['reproduce.py','--output',str(output),'--repetitions','2',
+                                      '--cases',*names]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                driver.main()
+            self.assertEqual(order,['prepare',(names[0],1),(names[1],1),(names[0],2),(names[1],2)])
+            recorded=json.loads((output/'measurement.json').read_text())
+            self.assertEqual(recorded['measurement_boundary'],fb.BOUNDARY)
+            self.assertEqual(recorded['timeout'],900)
+            with patch('sys.argv',['reproduce.py','--stage','summarize','--output',str(output)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                driver.main()
+            tables={t['suite']:t for t in json.loads((output/'summary.json').read_text())['tables']}
+            self.assertEqual((tables['polybench']['built'],tables['polybench']['mean']),(1,15.0))
+
+    def test_summary_uses_per_input_medians_and_lists_failures(self):
+        fb=self.full_build
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            cases=[dict(suite='aten',kernel=k) for k in ['fast','slow','broken']]
+            times={'fast':[3,1,2],'slow':[10,30,20],'broken':[5,5,5]}
+            for case in cases:
+                for n,seconds in enumerate(times[case['kernel']],1):
+                    dest=root/'aten'/case['kernel']/('build-'+str(n));dest.mkdir(parents=True)
+                    status='error' if case['kernel']=='broken' and n==2 else 'ok'
+                    (dest/'result.json').write_text(json.dumps(dict(
+                        suite='aten',kernel=case['kernel'],repetition=n,status=status,
+                        returncode=int(status!='ok'),wall_seconds=seconds,load_after=[0,0,0],
+                        failure_cause='undefined reference to x' if status!='ok' else None,
+                        measurement_boundary=fb.BOUNDARY,stages={'abi_lowering':1},
+                        python_calls={'match_py':0.5},cache_events={'abi:prepared_hit':1})))
+            with contextlib.redirect_stdout(io.StringIO()):
+                fb.summarize(root,cases,3)
+            summary=json.loads((root/'summary.json').read_text())
+            aten=summary['tables'][0]
+            self.assertEqual((aten['built'],aten['total']),(2,3))
+            self.assertEqual((aten['mean'],aten['median'],aten['min'],aten['max']),(11,11,2,20))
+            self.assertEqual(aten['not_built'],['broken'])
+            self.assertEqual(summary['failures_by_cause'],{'undefined reference to x':['aten/broken']})
+            self.assertTrue((root/'builds.csv').is_file() and (root/'compilation-table.csv').is_file())
+
+    def test_missing_sdks_fail_early_and_name_settings(self):
+        fb=self.full_build
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(fb,'CONFIG',{}), patch.dict('os.environ',{
+                    'LL_NVCC':str(Path(directory)/'missing-nvcc'),
+                    'LL_JETSON_CUDNN_INCLUDE':directory,'LL_JETSON_CUDNN_LIB':directory,
+                    'LL_JETSON_CUTENSORNET_ROOT':directory}):
+            with self.assertRaises(fb.SetupError) as raised:
+                fb.sdk_settings([dict(suite='polybench',kernel='gemm')])
+        message=str(raised.exception)
+        for name in ('jetson_cuda_target','jetson_cudnn_include','jetson_cutensornet_root','nvcc'):
+            self.assertIn(name,message)
+
+    def test_preparation_covers_every_build_configuration(self):
+        import prepare_matching
+        cases=json.loads(path.with_name('inputs.json').read_text())['cases']
+        mfem=prepare_matching.case_environment(next(c for c in cases if c['suite']=='mfem'))
+        self.assertEqual(mfem['POLYGEIST_MATCH_DISABLED_KERNELS'],'cublasDgemm cublasDgemv')
+        self.assertIsNone(mfem['POLYGEIST_MATCH_REGION_BUDGET'])
+        option=lambda *a:' '.join(map(str,a))
+        found=prepare_matching.normalizations(cases,option)
+        self.assertIn(option(2,2,False,False,False),found)
+        self.assertIn(option(0,1,True,True,True),found)
+        self.assertIn(('relaxed',('cublasDgemm','cublasDgemv'),()),
+                      prepare_matching.catalog_configurations(cases))
 
 
 if __name__=='__main__':unittest.main()

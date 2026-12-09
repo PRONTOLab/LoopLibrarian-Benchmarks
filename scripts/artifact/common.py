@@ -32,6 +32,38 @@ def sha(path):
             h.update(block)
     return h.hexdigest()
 
+def revision(path):
+    """The commit of a checkout, or of an archive made from one.
+
+    Archives have no .git directory, so fall back to the REVISION file that
+    `git archive` fills in (see .gitattributes), then to "unknown". The
+    directory may belong to another user inside the container."""
+    path = Path(path)
+    result = subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(path), 'rev-parse', 'HEAD'],
+                            capture_output=True, text=True)
+    if result.returncode == 0:
+        return result.stdout.strip()
+    recorded = path / 'REVISION'
+    if recorded.is_file():
+        text = recorded.read_text().strip()
+        if text and not text.startswith('$Format'):
+            return text
+    return 'unknown'
+
+def worktree_diff(path):
+    """Uncommitted changes of a checkout; empty for an archive."""
+    result = subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(path), 'diff',
+                             '--ignore-submodules=all'], capture_output=True)
+    return result.stdout if result.returncode == 0 else b''
+
+def input_path(name, root=ROOT):
+    """A benchmark input. Inputs under third_party/ come from the dependency
+    root, which in the Docker image is the image's own copy, not the checkout."""
+    name = Path(name)
+    if name.parts[0] == 'third_party':
+        return Path(os.environ.get('POLYGEIST_DEPENDENCY_ROOT', root/'third_party')).joinpath(*name.parts[1:])
+    return root/name
+
 def save(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,8 +126,8 @@ def provenance(out):
             suite=suite, specification_suite='lib_v3'))
         return
     save(Path(out) / "provenance.json", dict(
-        compiler_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=COMPILER, text=True).strip(),
-        git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        compiler_commit=revision(COMPILER),
+        git_head=revision(ROOT),
         uptime=subprocess.check_output(["uptime"], text=True).strip(),
         machine=subprocess.check_output(["uname", "-srm"], text=True).strip(),
         tools={str(p.relative_to(COMPILER)): sha(p) for p in

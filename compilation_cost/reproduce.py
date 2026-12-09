@@ -1,4 +1,12 @@
-"""Fresh, sequential compilation measurements from C through equality saturation."""
+"""Fresh, sequential compilation-time measurements (paper Table 8).
+
+Two measurement boundaries:
+  executable (default)  C source to a linked AArch64 executable, the boundary of
+                        paper Table 8: one-time preparation (reported separately),
+                        then N sequential builds per input (compilation_cost/full_build.py).
+  matching              C through raising and verified equality-saturation
+                        matching only; no ABI lowering, code generation or linking.
+"""
 import argparse
 import csv
 import json
@@ -11,10 +19,10 @@ import sys
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'scripts/artifact'),str(ROOT/'scripts/correctness')]
-from common import COMPILER, OUT, environment, provenance, save, sha
+sys.path[:0]=[str(ROOT/'scripts/artifact'),str(ROOT/'scripts/correctness'),str(ROOT/'compilation_cost')]
+from common import COMPILER, OUT, environment, input_path, provenance, save, sha
 
-MEASUREMENT_BOUNDARY = 'source_to_eqsat'
+MEASUREMENT_BOUNDARY = 'source_to_eqsat'   # --boundary matching
 LEGACY_BOUNDARY = 'source_to_linked_executable'
 
 
@@ -150,7 +158,7 @@ def measure(case, mode, repetition, args):
     if dest.exists() and any(dest.iterdir()):
         raise RuntimeError('Interrupted build directory retained; use a fresh output: '+str(dest))
     dest.mkdir(parents=True,exist_ok=True)
-    source=ROOT/case['source'];function=case['function']
+    source=input_path(case['source'],ROOT);function=case['function']
     original_source=source
     options=case.get('match_options',{})
     if case['suite']=='aten':
@@ -230,37 +238,59 @@ def measure(case, mode, repetition, args):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--stage',choices=['build','run','summarize','all'],default='all')
+    p.add_argument('--boundary',choices=['executable','matching'],
+        help='executable (default): C to a linked AArch64 executable, as in paper Table 8; '
+             'matching: C through verified equality-saturation matching only')
     p.add_argument('--output',type=Path,default=OUT)
     p.add_argument('--repetitions',type=int,help='Fresh repetitions per input and mode (default: 3; summarize uses recorded count)')
     p.add_argument('--modes',nargs='+',choices=['full','none'],
         help='Equality-saturation modes (default: full, all rewrites enabled; summarize uses recorded modes)')
-    p.add_argument('--timeout',type=int,default=300)
+    p.add_argument('--timeout',type=int,help='Seconds per compilation (default: 900 executable, 300 matching)')
     p.add_argument('--suites',nargs='+',choices=['polybench','llama','aten','mfem'])
     p.add_argument('--cases',nargs='+',help='kernel names or suite/kernel names')
     p.add_argument('--resume',action='store_true')
     p.add_argument('--spec-cache',type=Path,
         help='Reuse prepared library specifications across runs in this directory; '
-             'default: an initially empty cache under --output')
+             'default: an initially empty cache under --output (matching boundary only)')
+    p.add_argument('--prepared',type=Path,
+        help='Executable boundary: reuse this completed preparation (docker/prepare_matching.py output) '
+             'instead of preparing into OUTPUT/prepare')
     args=p.parse_args();args.output=args.output.resolve()
     if args.spec_cache is not None:args.spec_cache=args.spec_cache.resolve()
     if args.stage=='summarize':
         metadata=args.output/'measurement.json'
         if not metadata.is_file():p.error('missing measurement.json in the requested output')
         recorded=json.loads(metadata.read_text())
+        if args.suites or args.cases:
+            p.error('summarize retains the recorded cohort; inspect per-input rows for subsets')
+        if recorded.get('measurement_boundary')==full_build_boundary():
+            if args.repetitions is not None and args.repetitions!=recorded['repetitions']:
+                p.error('summary repetition count must match the recorded experiment')
+            import full_build
+            print(json.dumps(full_build.summarize(args.output,recorded['cases'],recorded['repetitions'])),flush=True)
+            return
         if args.repetitions is not None and args.repetitions!=recorded['repetitions']:
             p.error('summary repetition count must match the recorded experiment')
         recorded_modes=recorded.get('modes',['full','none'])
         if args.modes is not None and args.modes!=recorded_modes:
             p.error('summary modes must match the recorded experiment')
-        if args.suites or args.cases:
-            p.error('summarize retains the recorded cohort; inspect per-input rows for subsets')
         tables=summarize(args.output,recorded['cases'],recorded['repetitions'],recorded_modes,
                          recorded.get('measurement_boundary',LEGACY_BOUNDARY))
         print(json.dumps(tables),flush=True)
         return
     if args.repetitions is None:args.repetitions=3
-    if args.modes is None:args.modes=['full']
     if args.repetitions<1: p.error('positive repetitions required')
+    executable=(args.boundary or 'executable')=='executable'
+    if args.timeout is None:args.timeout=900 if executable else 300
+    if executable:
+        if args.modes not in (None,['full']):
+            p.error('the executable boundary builds with all rewrites (--modes full); use --boundary matching')
+        if args.spec_cache is not None:
+            p.error('--spec-cache applies to --boundary matching; the executable boundary uses --prepared')
+        if args.prepared is not None:args.prepared=args.prepared.resolve()
+    elif args.prepared is not None:
+        p.error('--prepared applies to the executable boundary')
+    if args.modes is None:args.modes=['full']
     manifest=Path(__file__).with_name('inputs.json')
     cases=[c for c in json.loads(manifest.read_text())['cases']
         if (not args.suites or c['suite'] in args.suites) and
@@ -270,9 +300,14 @@ def main():
         known={name for c in cases for name in (c['kernel'],c['suite']+'/'+c['kernel'])}
         unknown=set(args.cases)-known
         if unknown:p.error('unknown inputs: '+str(sorted(unknown)))
-    missing=[c['source'] for c in cases if not (ROOT/c['source']).is_file()]
+    missing=[c['source'] for c in cases if not input_path(c['source'],ROOT).is_file()]
     if missing:p.error('missing inputs; run dependency setup: '+str(missing))
     args.output.mkdir(parents=True,exist_ok=True)
+    if executable:
+        import full_build
+        tables=full_build.run(args,p,cases,manifest)
+        print(json.dumps(tables),flush=True)
+        return
     if args.stage!='summarize':
         # Missing public dependencies must not silently time an empty catalog.
         os.environ.update(environment())
@@ -293,7 +328,7 @@ def main():
             measurement_boundary=MEASUREMENT_BOUNDARY,
             compiler=str(COMPILER),manifest_sha256=sha(manifest),
             compiler_input_hashes={str(p.relative_to(COMPILER)):sha(p) for p in compiler_files},
-            driver_sha256=sha(Path(__file__)),source_hashes={c['source']:sha(ROOT/c['source']) for c in cases},
+            driver_sha256=sha(Path(__file__)),source_hashes={c['source']:sha(input_path(c['source'],ROOT)) for c in cases},
             worker_sha256=sha(Path(__file__).with_name('through_eqsat.py')),
             paper_shapes_sha256=sha(ROOT/'aten/paper_shapes.json'),
             sequential=True,cache_disabled=True,numeric_model='ATen per-case policy; relaxed for other suites',modes=args.modes,
@@ -318,6 +353,11 @@ def main():
                 summarize(args.output,cases,args.repetitions,args.modes,MEASUREMENT_BOUNDARY)
     tables=summarize(args.output,cases,args.repetitions,args.modes,MEASUREMENT_BOUNDARY)
     print(json.dumps(tables),flush=True)
+
+
+def full_build_boundary():
+    import full_build
+    return full_build.BOUNDARY
 
 
 if __name__=='__main__':main()

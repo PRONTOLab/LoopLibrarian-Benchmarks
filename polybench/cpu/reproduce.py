@@ -20,7 +20,7 @@ import subprocess
 import time
 
 
-from common import ROOT
+from common import ROOT, revision, worktree_diff
 import local_execution
 SCRIPTS = ROOT / "scripts/correctness"
 POLYBENCH = ROOT / "polybench/sources"
@@ -71,8 +71,7 @@ def build(args):
         env["POLYGEIST_CPU_BLAS_LIBS"] = str(library) + " -Wl,--allow-shlib-undefined"
     else:
         library = None
-    manifest = {"git_head": subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+    manifest = {"git_head": revision(ROOT),
         "target": args.target, "size": args.size, "dtype": args.dtype,
         "native_compiler": subprocess.check_output([cc, "--version"], text=True),
         "native_flags": NATIVE_FLAGS, "environment": {
@@ -83,10 +82,9 @@ def build(args):
         "openblas_sha256": sha(library) if library else None,
         "driver_sha256": sha(ROOT / "polybench/runtime/polybench_repeat_driver.c"),
         "script_sha256": sha(__file__), "kernels": []}
-    (args.output / "source.diff").write_bytes(subprocess.check_output(
-        # The compiler may be installed outside this checkout; its revision
-        # and binary hashes are recorded separately.
-        ["git", "diff", "--ignore-submodules=all"], cwd=ROOT))
+    # The compiler may be installed outside this checkout; its revision
+    # and binary hashes are recorded separately.
+    (args.output / "source.diff").write_bytes(worktree_diff(ROOT))
     (args.output / "host-load.txt").write_bytes(subprocess.check_output(["uptime"]))
     for name in args.kernels.split(","):
         matches = list(POLYBENCH.rglob(name + ".c"))
@@ -171,7 +169,7 @@ def build(args):
 
 def stats(samples):
     quartiles = statistics.quantiles(samples, n=4, method="inclusive")
-    return {"samples_ms": samples, "min_ms": min(samples),
+    return {"samples_ms": samples, "mean_ms": statistics.fmean(samples), "min_ms": min(samples),
             "median_ms": statistics.median(samples), "max_ms": max(samples),
             "iqr_ms": quartiles[2] - quartiles[0]}
 
@@ -250,10 +248,11 @@ def run(args, manifest):
         dumps_complete = all("==END   DUMP_ARRAYS==" in (dest / (v + ".log")).read_text()
                              for v in ("native", "raised"))
         accepted = rc == 0 and dumps_complete and all(
-            "min_ms" in row[v] for v in ("native", "raised"))
+            "mean_ms" in row[v] for v in ("native", "raised"))
         row["correctness"] = "PASS" if accepted else "FAIL"
-        if accepted and row["raised"]["min_ms"] > 0:
-            row["speedup"] = row["native"]["min_ms"] / row["raised"]["min_ms"]
+        # The paper reports the mean of the five timed iterations.
+        if accepted and row["raised"]["mean_ms"] > 0:
+            row["speedup"] = row["native"]["mean_ms"] / row["raised"]["mean_ms"]
         row["rtol"], row["atol"] = args.rtol, args.atol
         paper = json.loads(Path(__file__).with_name("paper_targets.json").read_text())
         row["paper_speedup"] = paper.get(name)
@@ -267,10 +266,10 @@ def run(args, manifest):
     write_json(args.output / "state.json", {"state": "finished"})
     with (args.output / "RESULTS.csv").open("w") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["kernel", "native_ms", "raised_ms", "speedup", "correctness"])
+        writer.writerow(["kernel", "native_mean_ms", "raised_mean_ms", "speedup", "correctness"])
         for row in rows:
-            writer.writerow([row["kernel"], row.get("native", {}).get("min_ms", ""),
-                             row.get("raised", {}).get("min_ms", ""),
+            writer.writerow([row["kernel"], row.get("native", {}).get("mean_ms", ""),
+                             row.get("raised", {}).get("mean_ms", ""),
                              row.get("speedup", ""), row["correctness"]])
     return all(row["correctness"] == "PASS" for row in rows)
 
