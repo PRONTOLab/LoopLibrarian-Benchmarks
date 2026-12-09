@@ -20,7 +20,7 @@ import time
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scripts/artifact'),str(ROOT/'scripts/correctness'),str(ROOT/'compilation_cost')]
-from common import COMPILER, OUT, environment, provenance, save, sha
+from common import COMPILER, OUT, environment, input_path, provenance, save, sha
 
 MEASUREMENT_BOUNDARY = 'source_to_eqsat'   # --boundary matching
 LEGACY_BOUNDARY = 'source_to_linked_executable'
@@ -158,7 +158,7 @@ def measure(case, mode, repetition, args):
     if dest.exists() and any(dest.iterdir()):
         raise RuntimeError('Interrupted build directory retained; use a fresh output: '+str(dest))
     dest.mkdir(parents=True,exist_ok=True)
-    source=ROOT/case['source'];function=case['function']
+    source=input_path(case['source'],ROOT);function=case['function']
     original_source=source
     options=case.get('match_options',{})
     if case['suite']=='aten':
@@ -300,7 +300,7 @@ def main():
         known={name for c in cases for name in (c['kernel'],c['suite']+'/'+c['kernel'])}
         unknown=set(args.cases)-known
         if unknown:p.error('unknown inputs: '+str(sorted(unknown)))
-    missing=[c['source'] for c in cases if not (ROOT/c['source']).is_file()]
+    missing=[c['source'] for c in cases if not input_path(c['source'],ROOT).is_file()]
     if missing:p.error('missing inputs; run dependency setup: '+str(missing))
     args.output.mkdir(parents=True,exist_ok=True)
     if executable:
@@ -328,7 +328,7 @@ def main():
             measurement_boundary=MEASUREMENT_BOUNDARY,
             compiler=str(COMPILER),manifest_sha256=sha(manifest),
             compiler_input_hashes={str(p.relative_to(COMPILER)):sha(p) for p in compiler_files},
-            driver_sha256=sha(Path(__file__)),source_hashes={c['source']:sha(ROOT/c['source']) for c in cases},
+            driver_sha256=sha(Path(__file__)),source_hashes={c['source']:sha(input_path(c['source'],ROOT)) for c in cases},
             worker_sha256=sha(Path(__file__).with_name('through_eqsat.py')),
             paper_shapes_sha256=sha(ROOT/'aten/paper_shapes.json'),
             sequential=True,cache_disabled=True,numeric_model='ATen per-case policy; relaxed for other suites',modes=args.modes,

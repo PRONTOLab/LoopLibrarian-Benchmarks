@@ -36,7 +36,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'scripts/artifact'), str(ROOT/'scripts/correctness'), str(ROOT/'docker')]
-from common import COMPILER, CONFIG, environment, provenance, save, setting, sha  # noqa: E402
+from common import COMPILER, CONFIG, environment, input_path, provenance, save, setting, sha  # noqa: E402
 from prepare_matching import case_environment  # noqa: E402
 
 BOUNDARY = 'source_to_linked_aarch64_executable'
@@ -232,7 +232,7 @@ def build(case, repetition, args):
     if dest.exists():
         shutil.rmtree(dest)   # interrupted build: discard and rebuild
     dest.mkdir(parents=True)
-    source = ROOT/case['source']; function = case['function']; original = source
+    source = input_path(case['source'], ROOT); function = case['function']; original = source
     if case['suite'] == 'aten':
         from aten_paper_shapes import load_shapes, materialize
         source = dest/original.name
@@ -481,7 +481,7 @@ def run(args, parser, cases, manifest):
                   compiler=str(COMPILER), manifest_sha256=sha(manifest),
                   compiler_input_hashes={str(p.relative_to(COMPILER)): sha(p) for p in files},
                   driver_sha256=sha(Path(__file__)), preparation_sha256=sha(PREPARE),
-                  source_hashes={c['source']: sha(ROOT/c['source']) for c in cases},
+                  source_hashes={c['source']: sha(input_path(c['source'], ROOT)) for c in cases},
                   paper_shapes_sha256=sha(ROOT/'aten/paper_shapes.json'), sdk=args.sdk,
                   prepared_directory=str(args.prepared) if args.prepared else None,
                   sequential=True, eqsat_ablation='full', saturation_timeout_seconds=10,

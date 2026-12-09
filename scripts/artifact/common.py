@@ -56,6 +56,14 @@ def worktree_diff(path):
                              '--ignore-submodules=all'], capture_output=True)
     return result.stdout if result.returncode == 0 else b''
 
+def input_path(name, root=ROOT):
+    """A benchmark input. Inputs under third_party/ come from the dependency
+    root, which in the Docker image is the image's own copy, not the checkout."""
+    name = Path(name)
+    if name.parts[0] == 'third_party':
+        return Path(os.environ.get('POLYGEIST_DEPENDENCY_ROOT', root/'third_party')).joinpath(*name.parts[1:])
+    return root/name
+
 def save(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
