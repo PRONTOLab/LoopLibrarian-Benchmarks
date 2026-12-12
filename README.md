@@ -644,10 +644,10 @@ then compare recognition with SpEQ on the x86 host. We were able to raise
 With equality saturation, the 19 are 2mm, 3mm, atax, bicg, cholesky, correlation,
 covariance, doitgen, fdtd-2d, gemm, gemver, gesummv, ludcmp, mvt, symm, syr2k,
 syrk, trisolv and trmm; without it, 2mm, 3mm, atax, bicg, correlation, covariance,
-doitgen, gemver, gesummv, mvt and trmm. These counts come from this experiment
-only. The `matcher_status` column of `inputs/polybench_manifest.csv` instead
-records the end-to-end compiler pipeline, so its matched set differs (it lists
-deriche and gramschmidt instead of fdtd-2d and ludcmp).
+doitgen, gemver, gesummv, mvt and trmm. The end-to-end build pipeline
+(`polygeist_build.sh`, LARGE inputs) matches the same 19 programs, as recorded in
+the `matcher_status` column of `inputs/polybench_manifest.csv`; the input size
+does not change which programs match.
 
 `summary.json` reports recognition and executable lowering separately, including
 per-program failures. 
