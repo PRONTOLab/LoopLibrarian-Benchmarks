@@ -4,7 +4,7 @@ This repository contains the artifact for the paper:
 > **"LoopLibrarian: Automatically Targeting Library Functions as a Compiler ISA"**  
 > *IEEE/ACM International Symposium on Code Generation and Optimization (CGO '27)*
 
-Artifact DOI: [![DOI](https://zenodo.org/badge/1455872115.svg)](https://zenodo.org/badge/latestdoi/1455872115)
+Artifact DOI: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24179210.svg)](https://doi.org/10.5281/zenodo.24179210)
 
 LoopLibrarian raises C computations to MLIR and matches them against
 library specifications to generate library calls. The compiler is pinned under
